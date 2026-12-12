@@ -1,0 +1,172 @@
+# =================================================================
+# Docker Image Build & Publish to GHCR
+# =================================================================
+# This workflow builds the Corelix Platform image
+# and publishes it to GitHub Container Registry (ghcr.io)
+#
+# =================================================================
+
+name: Corelix.io PaaS - Build and Publish Docker Image
+
+on:
+  push:
+    branches:
+      - main
+      - master
+    # No paths filter: the mirror receives a force-pushed orphan-root commit
+    # (fresh git init each sync), so GitHub has no common ancestor to diff
+    # against and path filters silently never match. Every push to main IS a
+    # full free-edition snapshot and should always trigger a rebuild.
+
+  release:
+    types: [published]
+
+  schedule:
+    # Weekly rebuild every Monday at 07:00 UTC. The Coolify base is PINNED
+    # (see Dockerfile ARG COOLIFY_VERSION default) — this rebuild only picks
+    # up our own code/Dockerfile changes; it does NOT float to a newer base.
+    - cron: '0 7 * * 1'
+
+  workflow_dispatch:
+    inputs:
+      coolify_version:
+        description: 'Coolify stable version override (X.Y.Z); empty = Dockerfile pin'
+        required: false
+        default: ''
+        type: string
+      push_image:
+        description: 'Push image to registry'
+        required: true
+        default: true
+        type: boolean
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAME: ${{ github.repository }}
+
+jobs:
+  build-and-push:
+    runs-on: ubuntu-latest
+    # Protected environment gates publish to GHCR (configure branch/reviewer rules in repo settings).
+    environment: ghcr-publish
+
+    permissions:
+      contents: read
+      packages: write
+      attestations: write
+      id-token: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+
+      - name: Log in to Container Registry
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Determine Coolify version and edition
+        id: coolify-version
+        env:
+          # Passed via env, not interpolated into the script, so the input cannot inject shell.
+          VERSION_OVERRIDE: ${{ github.event.inputs.coolify_version }}
+        run: |
+          # Single source of truth for the base version: docker/Dockerfile.
+          # Bumping requires the upstream sync skill to run in the same PR.
+          version="${VERSION_OVERRIDE:-$(sed -n 's/^ARG COOLIFY_VERSION=//p' docker/Dockerfile | head -n1)}"
+          # Stable releases only: never latest, nightly, preview or an RC.
+          # Whole-string match: grep is per-line, so "4.7.5<newline>x" would pass it
+          # and inject into $GITHUB_OUTPUT. The message is fixed, never the input:
+          # a newline in dispatch input would inject workflow commands (COR-125).
+          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::COOLIFY_VERSION is not a stable X.Y.Z release (dispatch input or docker/Dockerfile pin)"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+          # Edition follows the code, not the org: the free mirror has the
+          # premium providers stripped.
+          if [ -f src/Features/ClusterManagementProvider.php ]; then
+            echo "EDITION=pro" >> "$GITHUB_ENV"
+          else
+            echo "EDITION=free" >> "$GITHUB_ENV"
+          fi
+
+      - name: Extract metadata (tags, labels) for Docker
+        id: meta
+        uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5
+        with:
+          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          tags: |
+            # For releases: use release tag (e.g., v1.0.0)
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=semver,pattern={{major}}
+            # For main/master branch: use 'latest' tag
+            type=raw,value=latest,enable=${{ github.ref == format('refs/heads/{0}', 'main') || github.ref == format('refs/heads/{0}', 'master') }}
+            # Coolify version specific tags
+            type=raw,value=coolify-${{ steps.coolify-version.outputs.version }},enable=true
+            # SHA-based tag for traceability
+            type=sha,prefix=sha-
+          labels: |
+            org.opencontainers.image.title=Corelix Platform ${{ env.EDITION }}
+            org.opencontainers.image.description=Extends Coolify v4 with granular permissions, encrypted backups, network management, and more
+            org.opencontainers.image.vendor=${{ github.repository_owner }}
+            dev.coolify.base-version=${{ steps.coolify-version.outputs.version }}
+            dev.coolify.edition=${{ env.EDITION }}
+
+      - name: Build and push Docker image
+        id: push
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: .
+          file: ./docker/Dockerfile
+          push: ${{ github.event_name != 'workflow_dispatch' || github.event.inputs.push_image == 'true' }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            COOLIFY_VERSION=${{ steps.coolify-version.outputs.version }}
+            CORELIX_EDITION=${{ env.EDITION }}
+          platforms: linux/amd64,linux/arm64
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          provenance: mode=max
+          sbom: true
+
+      - name: Generate artifact attestation
+        if: ${{ github.event_name != 'workflow_dispatch' || github.event.inputs.push_image == 'true' }}
+        continue-on-error: true
+        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
+        with:
+          subject-name: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true
+
+      - name: Output image details
+        run: |
+          echo "## Docker Image Published! :whale:" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "### Image Details" >> $GITHUB_STEP_SUMMARY
+          echo "- **Registry:** ${{ env.REGISTRY }}" >> $GITHUB_STEP_SUMMARY
+          echo "- **Image:** ${{ env.IMAGE_NAME }}" >> $GITHUB_STEP_SUMMARY
+          echo "- **Edition:** ${{ env.EDITION }}" >> $GITHUB_STEP_SUMMARY
+          echo "- **Coolify Base Version:** ${{ steps.coolify-version.outputs.version }}" >> $GITHUB_STEP_SUMMARY
+          echo "- **Digest:** ${{ steps.push.outputs.digest }}" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "### Tags" >> $GITHUB_STEP_SUMMARY
+          echo '```' >> $GITHUB_STEP_SUMMARY
+          echo "${{ steps.meta.outputs.tags }}" >> $GITHUB_STEP_SUMMARY
+          echo '```' >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "### Usage" >> $GITHUB_STEP_SUMMARY
+          echo '```bash' >> $GITHUB_STEP_SUMMARY
+          echo "docker pull ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:latest" >> $GITHUB_STEP_SUMMARY
+          echo '```' >> $GITHUB_STEP_SUMMARY

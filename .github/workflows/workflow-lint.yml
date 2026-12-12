@@ -1,0 +1,33 @@
+name: Workflow Secrets Lint
+
+# Fails when a job reads a secret other than GITHUB_TOKEN without a protected
+# `environment:`, or when a step that reads dispatch input echoes a variable
+# into a workflow command. See scripts/check-workflow-secrets.sh (COR-125).
+# The lint is the in-git half of the control; the environments' deployment
+# policy in repo settings (main + ruleset-protected v* tags) is the other half.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: workflow-lint-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    name: Secrets behind protected environments
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Check workflow secrets
+        run: bash scripts/check-workflow-secrets.sh .github/workflows

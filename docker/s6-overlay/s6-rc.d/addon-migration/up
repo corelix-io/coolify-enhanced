@@ -1,0 +1,7 @@
+#!/command/execlineb -P
+
+# Run addon migrations after Coolify's main migrations.
+# The script honours MIGRATION_ENABLED, uses --isolated, and always exits 0 (COR-132).
+with-contenv
+cd /var/www/html
+/bin/sh /etc/s6-overlay/scripts/corelix-addon-migration

@@ -1,0 +1,93 @@
+# overlays.lock — upstream blob SHA manifest for Corelix overlay files.
+#
+# Format (space-separated):
+#   <our-overlay-path>  <upstream-path-in-coolify>  <blob-sha-at-pinned-version>
+#
+# Pinned to Coolify v4.7.10 (SHAs refreshed by --update-lock). PHP rows re-based by COR-105,
+# Blade view rows by COR-106.
+#
+# PURPOSE
+# -------
+# CI reads COOLIFY_VERSION from docker/Dockerfile, fetches upstream files at that tag,
+# computes their blob SHAs, and compares against this file.  If any SHA differs the
+# overlay is STALE and must be reviewed before the PR can merge.
+#
+# WORKFLOW
+# --------
+# When bumping COOLIFY_VERSION:
+#   1. Update the version in docker/Dockerfile and .github/workflows/*.yml
+#   2. Run: scripts/check-overlay-parity.sh          # shows stale + missing functions
+#   3. Update each stale overlay to be compatible with the new upstream version
+#   4. Run: scripts/check-overlay-parity.sh --update-lock  # refreshes SHAs below
+#   5. Commit Dockerfile + CI files + overlays + this lock in one PR
+#
+# Never edit SHAs by hand — use --update-lock.
+# Add a new row when you add a new overlay file that has an upstream counterpart.
+
+# ── Helpers (full-file overlays — function parity is also enforced) ──────────
+# why: +50 database images and sqlite types so enhanced DB classification recognises graph/vector/OLAP engines
+# why: deleteBackupsS3() deletes through rclone when S3 filename encryption is on, and applies the S3 path prefix (S3 storages only; SFTP/FTPS/WebDAV use upstream)
+src/Overrides/Helpers/databases.php                                         bootstrap/helpers/databases.php                                             6c0955378746bbb8fe5b25f5fefdf7385173be40
+# why: proxyNetwork param on fqdnLabelsForTraefik/Caddy so ingress pins the managed proxy network (pitfall #64; no random 502s)
+src/Overrides/Helpers/docker.php                                            bootstrap/helpers/docker.php                                                9cbe119cd3fc8885cce2a50f26b010d73d89f1e6
+# why: managed-network proxy attachment: upstream discovery loop kept, plus DB-derived ensure + connect + post-verify incl. ce-env-* networks (pitfall #64, COR-122)
+src/Overrides/Helpers/proxy.php                                             bootstrap/helpers/proxy.php                                                 9f4a9528a0f403060f6976af7ac160b6c764a749
+# why: custom template sources in get_service_templates() (+ # type: header → coolify.database label), proxyNetwork resolution for compose labels
+src/Overrides/Helpers/shared.php                                            bootstrap/helpers/shared.php                                                946bed6e440b5134d759864e97401074af5684db
+
+# ── PHP classes ──────────────────────────────────────────────────────────────
+# why: multi-port database proxy for service databases + image-specific internal ports for classified databases
+src/Overrides/Actions/Database/StartDatabaseProxy.php                       app/Actions/Database/StartDatabaseProxy.php                                 442fd41bcc3e508484a90acccd20257edf2fa1c5
+# why: adds heroku and paketo Cloud Native Buildpack cases (Railpack is native upstream)
+src/Overrides/Enums/BuildPackTypes.php                                      app/Enums/BuildPackTypes.php                                                eee898823d50c521893fbb0d8ae68d9c8a4fb173
+# why: Heroku/Paketo CNB build paths and managed-network membership persisted in the generated compose
+src/Overrides/Jobs/ApplicationDeploymentJob.php                             app/Jobs/ApplicationDeploymentJob.php                                       aa13e7a75135e90068f62af0b295ac5abdfb54c3
+# why: rclone-encrypted S3 upload per destination, S3 path prefix, is_encrypted tracking (non-S3 storages keep upstream RcloneTransfer)
+src/Overrides/Jobs/DatabaseBackupJob.php                                    app/Jobs/DatabaseBackupJob.php                                              33f1167df0c76dc484e20526df59d27a98e7e28b
+# why: restore from encrypted S3 backups (rclone decrypt) and path-prefix aware S3 lookup
+src/Overrides/Livewire/Project/Database/ImportForm.php                      app/Livewire/Project/Database/ImportForm.php                                e983ab594829583a189204715f1d7e9386e64739
+# why: multi-port proxy configuration UI for service databases and Traefik label overrides
+src/Overrides/Livewire/Project/Service/Index.php                            app/Livewire/Project/Service/Index.php                                      d5f5ed3242b1e8aac70a72868120f70df485267b
+# why: updater settings are locked and not saved; UpdaterGuard forces channel custom with no tag, which failed upstream's required_if on every save (COR-147)
+src/Overrides/Livewire/Settings/Updates.php                                 app/Livewire/Settings/Updates.php                                           c95dcc9e2ffbfde4c0cfeb73d5f1444a57ecf71e
+# why: proxy_ports + label_overrides columns, wire-compatible database image classification
+src/Overrides/Models/ServiceDatabase.php                                    app/Models/ServiceDatabase.php                                              2a69c3293c905c69e0ad50c44af95f60c939c861
+# why: encrypted S3 copies are never presigned or streamed raw; download answers 409 "restore through Import" (COR-157)
+src/Overrides/Models/ScheduledDatabaseBackupExecution.php                   app/Models/ScheduledDatabaseBackupExecution.php                             a11c581d9b349d6c6fc5f7d629d8b3eba1ccb799
+# why: not an overlay — verbatim test fixture of the trait whose s3Download()/isDownloadable() the model overlay above shadows; a STALE here means re-diff the overlay loop and refresh the fixture (COR-157)
+tests/Fixtures/Upstream/HasS3Replicas.php                                   app/Traits/HasS3Replicas.php                                                b9fb23a7de3cc2e05337a2c6140a6c042e772300
+# why: not an overlay — subclass of upstream's CloudflareDnsProvider with its createRecord()/replaceRecord() signatures copied verbatim; a STALE here means re-check those signatures (a mismatch is a fatal on class load) (COR-166 8c)
+src/Services/Dns/GuardedCloudflareDnsProvider.php                           app/Services/Dns/CloudflareDnsProvider.php                                  07f5039a263bfcb437a032d4816f4b35c1efcc1d
+# why: not an overlay — verbatim test fixture of upstream's maintenance trait; a STALE here means re-run MaintenanceLabelOverridesTest against the new trait and refresh the fixture (COR-166 8d)
+tests/Fixtures/Upstream/HasMaintenancePage.php                              app/Traits/HasMaintenancePage.php                                           be7cacb05562dfc3f4564d1066c7d63365aa7b63
+# why: not an overlay — subclass of upstream's AccessResolver overriding memberGrants() (signature copied verbatim) so NULL access resolves to nothing while the old-permissions conversion is pending; a STALE here means re-check the signature (a mismatch is a fatal on class load) and that every access path still goes through memberGrants() (COR-226)
+src/Services/Access/GuardedAccessResolver.php                               app/Services/Access/AccessResolver.php                                      7fa160cf56a0956a66ce385b534ae53bcd7ddcce
+# why: not an overlay — scheduleDirectories() mirrors selectedS3Storages() (pivot rows, else the legacy s3_storage_id column) to find a schedule's storages; a STALE here means re-check that fallback and the scheduleDirectories() query (COR-257)
+src/Services/OrphanedBackupSweeper.php                                      app/Traits/HasS3Destinations.php                                            06696e7bd099067575d42ebd4422a69b3219c55b
+# why: not an overlay — verbatim test fixture of upstream's AccessGrants, used by AccessGrantMigrationFailClosedTest for real level semantics; a STALE here means refresh the fixture and re-run that test (COR-226)
+tests/Fixtures/Upstream/AccessGrants.php                                    app/Services/Access/AccessGrants.php                                        73b8d23b5f75040f91fc923dde46b20e9df5c11e
+
+# ── Blade views ──────────────────────────────────────────────────────────────
+src/Overrides/Views/components/applications/links.blade.php                 resources/views/components/applications/links.blade.php                     9b3e7bc88b085645253175230c07af55d016484c
+src/Overrides/Views/components/navbar.blade.php                             resources/views/components/navbar.blade.php                                 b3c108a4be3734939e5d5384570db8befc408c17
+src/Overrides/Views/components/server/sidebar.blade.php                     resources/views/components/server/sidebar.blade.php                         609ffb4cbb8e9381ed0b5bb36a6e98fcf65a0a54
+src/Overrides/Views/components/services/links.blade.php                     resources/views/components/services/links.blade.php                         192363dbac14a72d78cb46bcf0fa6198faef711e
+src/Overrides/Views/components/application/configuration-sidebar.blade.php  resources/views/components/application/configuration-sidebar.blade.php      0975164e13be4a96eae8a030701e06091f98d59e
+src/Overrides/Views/components/database/configuration-sidebar.blade.php     resources/views/components/database/configuration-sidebar.blade.php         575bc4081781ced42d8c492419fd321012f416b9
+src/Overrides/Views/components/service/configuration-sidebar.blade.php      resources/views/components/service/configuration-sidebar.blade.php          2dee57c9ec8656385a2e23b0e0b188ec516ca9eb
+src/Overrides/Views/layouts/app.blade.php                                   resources/views/layouts/app.blade.php                                       602d09dda3dd507e5b780e5931694df426087824
+src/Overrides/Views/layouts/base.blade.php                                  resources/views/layouts/base.blade.php                                      d2b0e86612fc27af23fb3a84d73044d77fc48cd8
+src/Overrides/Views/livewire/profile/appearance.blade.php                   resources/views/livewire/profile/appearance.blade.php                       038334bbbffdba9d9ff9fa125e5cc87e22a44434
+src/Overrides/Views/livewire/project/application/configuration.blade.php    resources/views/livewire/project/application/configuration.blade.php        83e481dc5a1b1c9591da5235030a9918a01d95bf
+src/Overrides/Views/livewire/project/application/general.blade.php          resources/views/livewire/project/application/general.blade.php              9f37db54c2262414528e5971bddc5ab994ddea67
+src/Overrides/Views/livewire/project/application/swarm.blade.php            resources/views/livewire/project/application/swarm.blade.php                6bd593b9335caa001211c4af3834db05bc68ced6
+src/Overrides/Views/livewire/project/database/configuration.blade.php       resources/views/livewire/project/database/configuration.blade.php           a71fb00d4688fc99435de914908af6c346d28f31
+src/Overrides/Views/livewire/project/new/github-private-repository-deploy-key.blade.php resources/views/livewire/project/new/github-private-repository-deploy-key.blade.php f93a19294a830c9b39430068f778bebed6544d6a
+src/Overrides/Views/livewire/project/new/github-private-repository.blade.php resources/views/livewire/project/new/github-private-repository.blade.php    e88ae3c1c29e444f5847b8d46fd9761a52627897
+src/Overrides/Views/livewire/project/new/public-git-repository.blade.php    resources/views/livewire/project/new/public-git-repository.blade.php        eda4c92349b932a866ccb7ea9007ae087303275d
+src/Overrides/Views/livewire/project/new/select.blade.php                   resources/views/livewire/project/new/select.blade.php                       0c1d7936643a89d6b971e7f731495b789426a7bf
+src/Overrides/Views/livewire/project/service/configuration.blade.php        resources/views/livewire/project/service/configuration.blade.php            44cf1e6f591a5aa930366c69fbe520d93ff48ecb
+src/Overrides/Views/livewire/project/service/index.blade.php                resources/views/livewire/project/service/index.blade.php                    71f54b2705a51bfe87ddcf2c62eebff36cd13c71
+src/Overrides/Views/livewire/settings-backup.blade.php                      resources/views/livewire/settings-backup.blade.php                          ea4fd146c48fb1e6df1bba8ed0ad041d6b87a671
+src/Overrides/Views/livewire/settings/updates.blade.php                     resources/views/livewire/settings/updates.blade.php                         31cf40c62d287d621d5a860a463fc16319131ab7
+src/Overrides/Views/livewire/storage/show.blade.php                         resources/views/livewire/storage/show.blade.php                             736a90cbfaa4621cfcc3b6ec1f37af3cac2276cb

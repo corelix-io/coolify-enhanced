@@ -1,0 +1,31 @@
+#!/bin/sh
+# Corelix addon migrations, run by the s6 oneshot `addon-migration` after upstream `db-migration`.
+#
+# Mirrors upstream `php artisan start:migration` (app/Console/Commands/Migration.php):
+#  - honours MIGRATION_ENABLED (same falsy values as Laravel's env() + PHP truthiness);
+#  - takes Laravel's --isolated cache lock, so replicas/worker containers do not race;
+#  - always exits 0. The image sets S6_BEHAVIOUR_IF_STAGE2_FAILS=2, so a non-zero oneshot would
+#    stop the whole container (nginx + php-fpm included) and leave no UI to diagnose with.
+#    A failure is logged loudly instead; see docs/runbooks/coolify-upgrade.md (COR-132).
+#
+# Expects the current directory to be the Laravel root (the `up` script cds to /var/www/html).
+
+if [ "${MIGRATION_ENABLED+set}" = set ]; then
+    case "$(printf '%s' "$MIGRATION_ENABLED" | tr '[:upper:]' '[:lower:]')" in
+        ''|0|false|'(false)'|null|'(null)'|empty|'(empty)')
+            echo "[corelix] Addon migrations disabled on this server (MIGRATION_ENABLED=${MIGRATION_ENABLED})."
+            exit 0
+            ;;
+    esac
+fi
+
+echo "[corelix] Running addon migrations."
+php artisan migrate --path=vendor/corelix-io/platform/database/migrations --force --isolated
+rc=$?
+
+if [ "$rc" -ne 0 ]; then
+    echo "[corelix] ERROR: addon migrations FAILED (exit ${rc}). Corelix features that need the missing schema will error until this is fixed." >&2
+    echo "[corelix] Inspect: php artisan migrate:status --path=vendor/corelix-io/platform/database/migrations ; re-run: php artisan migrate --path=vendor/corelix-io/platform/database/migrations --force --isolated" >&2
+fi
+
+exit 0

@@ -1,0 +1,18 @@
+# Docker Compose custom file for Corelix Platform
+#
+# Copy this file to /data/coolify/source/docker-compose.custom.yml, set CUSTOM_COOLIFY_IMAGE in
+# /data/coolify/source/.env to the image by digest, then recreate the stack with docker compose
+# (docs/runbooks/production-fresh-install.md §3.5). install.sh --install-addon writes its own copy
+# with the image filled in.
+#
+#   CUSTOM_COOLIFY_IMAGE=ghcr.io/corelix-io/coolify-enhanced@sha256:<digest>
+#
+# There is deliberately no default: an unset variable stops `docker compose` with the message below
+# instead of quietly pulling a tag nobody gated (COR-237).
+
+services:
+  coolify:
+    image: ${CUSTOM_COOLIFY_IMAGE:?Set CUSTOM_COOLIFY_IMAGE in .env to the Corelix image by digest (ghcr.io/corelix-io/coolify-enhanced@sha256:...)}
+    environment:
+      # Enable Corelix Platform (granular permissions + encrypted backups)
+      - CORELIX_PLATFORM=true
